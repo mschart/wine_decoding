@@ -7,7 +7,7 @@ import numpy as np
 from sklearn.manifold import TSNE
 from sklearn.decomposition import PCA, FastICA
 from sklearn.preprocessing import StandardScaler
-import umap
+import umap.umap_ as umap
 import pandas as pd
 from collections import Counter
 import matplotlib.pyplot as plt
@@ -91,9 +91,9 @@ def set_axes_equal(ax):
 
 def dim_red(algo, chem_type, ax=None, fig=None,
             d3=False, idx=0, rs=8, remap=True):
-    '''
-    algo in umap, tSNE
-    '''
+    """
+    algo in {'umap', 'tSNE', 'PCA', 'ICA'}
+    """
 
     d = np.load(pth_dat / f'data/{chem_type}.npy',
                 allow_pickle=True).flat[0]
@@ -131,33 +131,40 @@ def dim_red(algo, chem_type, ax=None, fig=None,
 
     print('number of features:', len(x[0]))
 
-    # TSNE, umap, Isomap, locally_linear_embedding
-    if d3:
-        n_comp = 3
-    else:
-        n_comp = 2
+    # TSNE, UMAP, PCA, ICA
+    n_comp = 3 if d3 else 2
 
     if algo == 'umap':
         x_embedded = umap.UMAP(
             n_components=n_comp, n_neighbors=60,
             random_state=rs).fit_transform(x)
-    if algo == 'tSNE':
+    elif algo == 'tSNE':
         x_embedded = TSNE(n_components=n_comp, perplexity=30,
                           random_state=rs).fit_transform(x)
-    if algo == 'PCA':
+    elif algo == 'PCA':
         pca = PCA(n_components=n_comp)
         pca.fit(x)
         x_embedded = pca.transform(x)
-
-    if algo == 'ICA':
+    elif algo == 'ICA':
         ica = FastICA(n_components=n_comp)
         x_embedded = ica.fit_transform(x)
+    else:
+        raise ValueError(f"Unknown algo '{algo}'")
 
+    # ---- axis handling (make sure it's 3D if d3=True) ----
     if ax is None:
         if d3:
-            ax = plt.axes(projection='3d')
+            fig = plt.figure(figsize=(4, 4)) if fig is None else fig
+            ax = fig.add_subplot(111, projection='3d')
         else:
             fig, ax = plt.subplots(figsize=(4, 4))
+    else:
+        # ax was provided; if d3 requested but ax is 2D, upgrade it to 3D
+        if d3 and not hasattr(ax, 'zaxis'):
+            fig = ax.figure if fig is None else fig
+            pos = ax.get_position()
+            ax.remove()
+            ax = fig.add_axes(pos, projection='3d')
 
     xs = x_embedded[:, 0]
     ys = x_embedded[:, 1]
@@ -165,9 +172,10 @@ def dim_red(algo, chem_type, ax=None, fig=None,
 
     if d3:
         zs = x_embedded[:, 2]
-
-    if d3:
-        ax.scatter(xs, ys, zs, c=Bc, depthshade=False, s=10)
+        ax.scatter(xs, ys, zs, c=Bc, s=10, depthshade=False)
+    else:
+        # 2D scatter
+        ax.scatter(xs, ys, c=Bc, s=10)
 
     for i in range(len(x_embedded)):
         wine = wines[i]
@@ -182,9 +190,7 @@ def dim_red(algo, chem_type, ax=None, fig=None,
             ax.text(x_embedded[i, 0], x_embedded[i, 1], x_embedded[i, 2],
                     '  ' + wine, size=6, zorder=1, color=col)
         else:
-            ax.plot(-x_embedded[i][0], -x_embedded[i][1],
-                    color=col, linestyle='', marker='o', markersize=4)
-            ax.annotate('  ' + wine, (-x_embedded[i, 0], -x_embedded[i, 1]),
+            ax.annotate('  ' + wine, (x_embedded[i, 0], x_embedded[i, 1]),
                         fontsize=6, color=col)
 
     if d3:
@@ -192,15 +198,18 @@ def dim_red(algo, chem_type, ax=None, fig=None,
         ax.set_ylabel(f'{algo} dimension 2 [a.u.]')
         ax.set_zlabel(f'{algo} dimension 3 [a.u.]')
         set_axes_equal(ax)
-
     else:
         ax.set_xlabel(f'{algo} dimension 1 [a.u.]')
         ax.set_ylabel(f'{algo} dimension 2 [a.u.]')
 
     ax.set_title(chem_type)
+
     if fig is None:
         fig = plt.gcf()
     fig.tight_layout()
+
+    return ax, fig
+
 
 
 def dim_red_grape_ratio(algo, ax=None, rs=8):
@@ -305,7 +314,7 @@ def plot_tile_main(rs=28):
     
 
 
-def plot_tile_supp():
+def plot_tile_supp(d3=False):
     '''
     Figure S2
 
@@ -318,7 +327,7 @@ def plot_tile_supp():
     for algo in ['umap', 'tSNE', 'PCA']:
         for chem_type in ['concat', 'esters', 'oak', 'offFla']:
             ax = plt.subplot(3, 4, k)
-            dim_red(algo, chem_type, ax=ax, rs=8)
+            dim_red(algo, chem_type, ax=ax, rs=8, d3=d3)
             k += 1
 
     plt.show()
@@ -375,4 +384,128 @@ def varietals_table():
     dfi.export(df, str(pth_dat / 'figs/Table_S2.png'), dpi=400)
     
     
-    
+def pca_concat_2d3d(rs: int = 8, remap: bool = True):
+    """
+    Compute PCA on 'concat' data and plot two separate figures:
+        - 2D PCA (PC1 vs PC2)
+        - 3D PCA (PC1 vs PC2 vs PC3)
+
+    Colors and labels follow the logic in dim_red().
+
+    Parameters
+    ----------
+    rs : int
+        (Currently unused by sklearn.PCA; kept for API symmetry.)
+    remap : bool
+        Whether to remap wine codes via new_code().
+
+    Returns
+    -------
+    fig2d, ax2d, fig3d, ax3d
+    """
+
+    chem_type = 'concat'
+
+    # ---- load data (same style as dim_red) ----
+    d = np.load(pth_dat / f'data/{chem_type}.npy',
+                allow_pickle=True).flat[0]
+
+    print(len(d), 'wines')
+    u = Counter([x.split('_')[0] for x in d.keys()])
+    print(' ')
+    print(len(u), 'estates')
+    print(u)
+    u = Counter([x.split('_')[-1] for x in d.keys()])
+    print(len(u), 'vintages')
+    print(u)
+
+    print('remap wine codes?')
+
+    c0 = ['V', 'A', 'S', 'B', 'F', 'T', 'G', 'M']
+    c00 = sorted(list(Counter([x.split('_')[0] for x in d.keys()]).keys()))
+
+    cols = ['b', 'g', 'r', 'c', 'm', 'k', 'y', 'y']
+    if not set(c00).issubset(set(c0)):
+        print('new colors')
+        c0 = c00
+        cols = distinctipy.get_colors(len(c0))
+
+    Cs = dict(zip(c0, cols))
+
+    x = []
+    wines = []
+    for wine in d:
+        x.append(d[wine])
+        wines.append(wine)
+
+    scx = StandardScaler()  # baseline-subtract, division by std
+    x = np.array(scx.fit_transform(x))
+
+    print('number of features:', len(x[0]))
+
+    # ---- PCA to 3 components ----
+    pca = PCA(n_components=3)
+    pca.fit(x)
+    x_embedded = pca.transform(x)   # shape (N, 3)
+
+    xs = x_embedded[:, 0]
+    ys = x_embedded[:, 1]
+    zs = x_embedded[:, 2]
+
+    Bc = [Cs[wine[0]] for wine in wines]
+
+    # =========================================================
+    # 2D PCA FIGURE (PC1 vs PC2)
+    # =========================================================
+    fig2d, ax2d = plt.subplots(figsize=(4, 4))
+
+    ax2d.scatter(xs, ys, c=Bc, s=10)
+
+    for i in range(len(x_embedded)):
+        wine = wines[i]
+        col = Cs[wine[0]]
+        if remap:
+            wine_lab = '_'.join([new_code(wine.split('_')[0]),
+                                    wine.split('_')[1]])
+        else:
+            wine_lab = wine
+
+        ax2d.annotate('  ' + wine_lab,
+                        (xs[i], ys[i]),
+                        fontsize=6, color=col)
+
+    ax2d.set_xlabel('PCA dimension 1 [a.u.]')
+    ax2d.set_ylabel('PCA dimension 2 [a.u.]')
+    ax2d.set_title(f'{chem_type} – PCA 2D')
+    fig2d.tight_layout()
+
+    # =========================================================
+    # 3D PCA FIGURE (PC1 vs PC2 vs PC3)
+    # =========================================================
+    fig3d = plt.figure(figsize=(4, 4))
+    ax3d = fig3d.add_subplot(111, projection='3d')
+
+    ax3d.scatter(xs, ys, zs, c=Bc, s=10, depthshade=False)
+
+    for i in range(len(x_embedded)):
+        wine = wines[i]
+        col = Cs[wine[0]]
+        if remap:
+            wine_lab = '_'.join([new_code(wine.split('_')[0]),
+                                    wine.split('_')[1]])
+        else:
+            wine_lab = wine
+
+        ax3d.text(xs[i], ys[i], zs[i],
+                    '  ' + wine_lab,
+                    size=6, zorder=1, color=col)
+
+    ax3d.set_xlabel('PCA dimension 1 [a.u.]')
+    ax3d.set_ylabel('PCA dimension 2 [a.u.]')
+    ax3d.set_zlabel('PCA dimension 3 [a.u.]')
+    set_axes_equal(ax3d)
+    ax3d.set_title(f'{chem_type} – PCA 3D')
+    fig3d.tight_layout()
+
+    return fig2d, ax2d, fig3d, ax3d
+
