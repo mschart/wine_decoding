@@ -14,6 +14,9 @@ import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.rcParams.update({'font.size': 11})
 
+from rastermap import Rastermap
+from matplotlib.colors import to_rgba
+
 '''
 Script to analyse and plot dimensionality reduction results,
 raw spectra and varietal info (grape type ratios),
@@ -509,3 +512,175 @@ def pca_concat_2d3d(rs: int = 8, remap: bool = True):
 
     return fig2d, ax2d, fig3d, ax3d
 
+from rastermap import Rastermap
+from matplotlib.colors import to_rgba
+
+def rastermap_wines(chem_type: str = 'concat',
+                    nclus: int = 20,
+                    bg_bright: float = 0.90,   # slightly dim background
+                    vmax: float = 2.0,
+                    grid_upsample: int = 0,
+                    rs: int = 8):
+    """
+    Rastermap plot for wine data with:
+    - y-axis wine names (small font)
+    - faint château background colors
+    - large figure size for readability
+    """
+
+    # -------------------------------------------------
+    # Load data
+    # -------------------------------------------------
+    d = np.load(pth_dat / f"data/{chem_type}.npy",
+                allow_pickle=True).flat[0]
+
+    wines = list(d.keys())
+    X = np.array([d[w] for w in wines])
+
+    print(len(wines), "wines")
+    print(sorted(set(w.split('_')[0] for w in wines)), "estates")
+
+    # Colors per château (first letter)
+    c0 = ['V','A','S','B','F','T','G','M']
+    c00 = sorted({w[0] for w in wines})
+    cols = ['b','g','r','c','m','k','y','y']
+    if not set(c00).issubset(c0):
+        cols = distinctipy.get_colors(len(c00))
+        c0 = c00
+    Cs = dict(zip(c0, cols))
+
+    # Standardize features
+    X = StandardScaler().fit_transform(X)
+
+    # -------------------------------------------------
+    # Rastermap embedding
+    # -------------------------------------------------
+    model = Rastermap(n_PCs=50,
+                      n_clusters=nclus,
+                      locality=0.75,
+                      time_lag_window=0,
+                      bin_size=1,
+                      grid_upsample=grid_upsample,
+                      random_state=rs).fit(X)
+
+    labels = np.asarray(model.embedding_clust, int).reshape(-1)
+    isort  = np.asarray(model.isort, int).reshape(-1)
+
+    X_sorted = X[isort]
+    wines_sorted = [wines[i] for i in isort]
+    chateau_cols_sorted = np.array([Cs[w[0]] for w in wines_sorted])
+
+    # -------------------------------------------------
+    # Build background + data image
+    # -------------------------------------------------
+    vmin, vmax_clip = -vmax, vmax
+    Xc = np.clip(X_sorted, vmin, vmax_clip)
+    gray = (Xc - vmin) / (vmax_clip - vmin)      # 0..1
+    inv_gray = 1 - gray                          # bright signal
+
+    # faint château background
+    rgba_bg = np.array([to_rgba(c) for c in chateau_cols_sorted], float)
+    rgba_bg = np.broadcast_to(rgba_bg[:, None, :], (*gray.shape, 4)).copy()
+    rgba_bg[..., :3] = rgba_bg[..., :3] * bg_bright + (1 - bg_bright)
+    rgba_bg[..., 3] = 1
+
+    # apply black signal on top (as darkness)
+    rgba_final = rgba_bg.copy()
+    for c in range(3):
+        rgba_final[..., c] *= (1 - inv_gray)
+
+    # -------------------------------------------------
+    # FIGURE 1 — Rastermap with wine labels
+    # -------------------------------------------------
+    fig1, ax1 = plt.subplots(figsize=(20, 15))
+
+    ax1.imshow(rgba_final, aspect="auto", interpolation="antialiased")
+
+    # Draw cluster boundaries
+    rc = labels[isort]
+    if len(rc) > 1:
+        cuts = np.where(np.diff(rc) != 0)[0] + 0.5
+        for y in cuts:
+            ax1.axhline(y, color='black', linewidth=0.7)
+
+    # Y-axis = wine names
+    ax1.set_yticks(np.arange(len(wines_sorted)))
+    ax1.set_yticklabels(wines_sorted, fontsize=5)
+
+    ax1.set_xlabel("feature index")
+    ax1.set_ylabel("wines (sorted by Rastermap)")
+    ax1.set_title(f"Rastermap – {chem_type}, {nclus} clusters")
+
+    ax1.spines['top'].set_visible(False)
+    ax1.spines['right'].set_visible(False)
+
+    fig1.tight_layout()
+
+    # -------------------------------------------------
+    # FIGURE 2 — Mean feature vector per Rastermap cluster (line plots)
+    # -------------------------------------------------
+    mean_list = []
+    ns = []
+    for k in range(nclus):
+        mask = (labels == k)
+        if mask.sum() == 0:
+            mean_vec = np.full(X.shape[1], np.nan)
+        else:
+            mean_vec = np.nanmean(X[mask], axis=0)
+        mean_list.append(mean_vec)
+        ns.append(mask.sum())
+
+    mean_mat = np.vstack(mean_list)
+
+    # Large figure: each cluster in its own subplot (vertical)
+    valid = [k for k in range(nclus) if ns[k] > 0]
+    fig2, axes = plt.subplots(
+        nrows=len(valid),
+        ncols=1,
+        figsize=(20, 2*len(valid)),
+        sharex=True
+    )
+
+    if nclus == 1:
+        axes = [axes]  # make iterable
+
+    x = np.arange(mean_mat.shape[1])
+
+    for k, ax in enumerate(axes):
+        y = mean_mat[k]
+
+        # Plot the mean feature vector
+        ax.plot(x, y, color='black', linewidth=1.2)
+
+        # Label visually
+        ax.set_ylabel(f"{k}", rotation=0, labelpad=20, fontsize=9)
+        ax.yaxis.set_label_position("left")
+
+        # subtle horizontal zero-line for reference
+        ax.axhline(0, color='gray', linewidth=0.5, linestyle='--', alpha=0.5)
+
+        # cluster size annotation
+        ax.text(0.99, 0.9, f"n={ns[k]}",
+                transform=ax.transAxes,
+                ha='right', va='top',
+                fontsize=8, color='gray')
+
+        # tidy aesthetics
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+
+    axes[-1].set_xlabel("feature index")
+    fig2.suptitle(
+        f"Mean standardized feature vector per Rastermap cluster (nclus={nclus})",
+        fontsize=14, y=1.002
+    )
+    fig2.tight_layout()
+
+
+    # return dict(
+    #     fig_raster=fig1,
+    #     fig_means=fig2,
+    #     wines_sorted=wines_sorted,
+    #     isort=isort,
+    #     labels=labels
+    # )
